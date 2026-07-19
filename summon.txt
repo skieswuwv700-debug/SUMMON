@@ -1,0 +1,346 @@
+repeat task.wait() until game:IsLoaded()
+task.wait(15)
+
+-- ============================================================
+--  CONFIG — แก้ตรงนี้
+-- ============================================================
+local SUMMON_TYPE = "Standard"   -- ประเภทการสุ่ม: "Standard" หรือ "Mini"
+
+local WANTED_UNITS = {           -- ยูนิตที่ต้องการ (ชื่อต้องตรงกับในเกม)
+    "Shadow",
+    "Puppet",
+}
+
+local MATCH_MODE = "any"         -- "all" = ต้องได้ยูนิตครบทุกตัวในลิสต์ถึงหยุด
+                                 -- "any" = ได้ตัวใดตัวหนึ่งก็หยุด
+
+local MIN_GEMS  = 500           -- ถ้าเพชรเหลือน้อยกว่า→ หยุดสุ่ม
+local MIN_COINS = 1000         -- ถ้าเงินเหลือน้อยกว่า→ หยุดสุ่ม
+-- ============================================================
+
+local MIN_FREE_SLOTS = 10     
+local BAG_UPGRADE_AMOUNT = 10     -- เพิ่มพื้นที่กระเป๋า
+
+local player = game:GetService("Players").LocalPlayer
+local GuiService = game:GetService("GuiService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local TeleportService = game:GetService("TeleportService")
+local bottomHUD = player:WaitForChild("PlayerGui"):WaitForChild("BottomHUD")
+
+local SUMMON_INDEX = {
+    ["Standard"] = 3,
+    ["Mini"] = 4,
+}
+
+-- ============================================================
+--  ฟังก์ชันกดปุ่ม
+-- ============================================================
+
+-- ยิงทุก event ที่ปุ่มอาจใช้ (รองรับทั้ง PC และมือถือ)
+local function fireAll(obj)
+    if not obj then return false end
+    pcall(function() firesignal(obj.MouseButton1Click) end)
+    pcall(function() firesignal(obj.MouseButton1Down) end)
+    pcall(function() firesignal(obj.MouseButton1Up) end)
+    pcall(function() firesignal(obj.Activated) end)
+    pcall(function() firesignal(obj.TouchTap) end)
+    pcall(function()
+        for _, c in pairs(getconnections(obj.MouseButton1Click)) do c:Fire() end
+    end)
+    return true
+end
+
+-- กดปุ่มที่ fireAll ไม่ติด (เลือกด้วยระบบ แล้วกด Enter)
+local function clickViaSelect(obj)
+    if not obj then return false end
+    GuiService.SelectedObject = obj
+    task.wait(0.1)
+    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+    task.wait(0.05)
+    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+    GuiService.SelectedObject = nil
+    return true
+end
+
+-- ============================================================
+--  อ่านค่า Gems / Coins จาก HUD
+--  (ทุกชั้นชื่อ Frame เหมือนกัน แยก path ไม่ได้ เลยอ่านตามลำดับ)
+-- ============================================================
+local function getCurrency()
+    local ok, target = pcall(function()
+        return bottomHUD:GetChildren()[2]:GetChildren()[6]
+    end)
+    if not ok or not target then return nil, nil end
+
+    local values = {}
+    for _, obj in ipairs(target:GetDescendants()) do
+        if obj:IsA("TextLabel") and obj.Text ~= "" then
+            local num = tonumber((obj.Text:gsub("[,%s]", "")))
+            if num then table.insert(values, num) end
+        end
+    end
+    return values[1], values[2]   -- gems, coins
+end
+
+-- ============================================================
+--  กระเป๋า
+-- ============================================================
+local function openInventory()
+    local ok, btn = pcall(function()
+        return player.PlayerGui.LeftHUD.Frame.Frame.Frame:GetChildren()[5]
+    end)
+    if ok and btn then fireAll(btn) return true end
+    return false
+end
+
+local function closeInventory()
+    local ok, btn = pcall(function()
+        return player.PlayerGui.UnitInventory.Frame.Folder.Frame.PrimaryButton
+    end)
+    if ok and btn then fireAll(btn) return true end
+    return false
+end
+
+-- อ่านข้อความ "12/101" → คืน ใช้ไป, ทั้งหมด, เหลือ, text ดิบ
+local function getBagInfo()
+    local ok, label = pcall(function()
+        return player.PlayerGui.UnitInventory.Frame.Frame.Frame.Frame:GetChildren()[4].Folder.Frame.Frame.PrimaryButton.Frame.TextLabel
+    end)
+    if not ok or not label then return nil, nil, nil, nil end
+
+    local text = label.Text
+    local used, total = string.match(text, "(%d+)%s*/%s*(%d+)")
+    used = tonumber(used)
+    total = tonumber(total)
+
+    if used and total then
+        return used, total, total - used, text
+    end
+    return nil, nil, nil, text
+end
+
+-- อ่านตัวเลขในช่องกรอกจำนวนที่จะซื้อ
+local function getCurrentAmount()
+    local ok, tb = pcall(function()
+        return player.PlayerGui.Prompt.Frame.Frame.Frame:GetChildren()[3].Frame.Frame.Frame.Frame.TextBox
+    end)
+    if not ok or not tb then return nil end
+    return tonumber(tb.Text)
+end
+
+-- ซื้อช่องกระเป๋าเพิ่ม (กดปุ่ม + จนได้จำนวน แล้วยืนยัน)
+local function upgradeBag()
+    local ok1, bagBtn = pcall(function()
+        return player.PlayerGui.UnitInventory.Frame.Frame.Frame.Frame:GetChildren()[4].Folder.Frame.Frame.PrimaryButton
+    end)
+    if not ok1 or not bagBtn then return false end
+    fireAll(bagBtn)
+    task.wait(1.5)
+
+    local okP, plusBtn = pcall(function()
+        return player.PlayerGui.Prompt.Frame.Frame.Frame:GetChildren()[3].Frame.Frame:GetChildren()[5]
+    end)
+    if not okP or not plusBtn then return false end
+
+    -- กดปุ่ม + จนกว่าตัวเลขจะถึงที่ตั้งไว้
+    for i = 1, 30 do
+        local current = getCurrentAmount()
+        if current and current >= BAG_UPGRADE_AMOUNT then break end
+        fireAll(plusBtn)
+        task.wait(0.4)
+    end
+
+    task.wait(0.5)
+    local okC, confirmBtn = pcall(function()
+        return player.PlayerGui.Prompt.Frame.Frame.Frame.Frame.Frame:GetChildren()[3]
+    end)
+    if okC and confirmBtn then
+        fireAll(confirmBtn)
+        task.wait(1.5)
+        return true
+    end
+    return false
+end
+
+-- ============================================================
+--  อ่านชื่อยูนิตในกระเป๋า
+--  ScrollingFrame เป็น virtual scrolling (render แค่ที่เห็นบนจอ)
+--  จึงต้องเลื่อนไล่ทีละหน้าแล้วเก็บชื่อสะสม
+-- ============================================================
+local function getScroll()
+    local ok, scroll = pcall(function()
+        return player.PlayerGui.UnitInventory.Frame.Frame.Frame.Frame:GetChildren()[4].Frame.ScrollingFrame
+    end)
+    if ok then return scroll end
+    return nil
+end
+
+-- ดึงชื่อยูนิตจากปุ่ม (ข้าม label ราคา ¥ และเลเวล Lvl)
+local function getButtonName(btn)
+    for _, obj in pairs(btn:GetDescendants()) do
+        if obj:IsA("TextLabel") then
+            local text = obj.Text
+            if not string.find(text, "¥") and not string.find(text, "Lvl") and text ~= "" then
+                return text
+            end
+        end
+    end
+    return nil
+end
+
+-- เลื่อน scroll ไล่เก็บชื่อยูนิตทั้งหมด
+local function scanAllUnits()
+    local scroll = getScroll()
+    if not scroll then
+        warn("ไม่เจอ ScrollingFrame")
+        return {}
+    end
+
+    local names = {}
+    local canvasHeight = scroll.AbsoluteCanvasSize.Y
+    local windowHeight = scroll.AbsoluteWindowSize.Y
+    local step = windowHeight * 0.8   -- เลื่อนทีละ 80% ของหน้าจอ (เผื่อซ้อน)
+
+    local pos = 0
+    while pos <= canvasHeight do
+        scroll.CanvasPosition = Vector2.new(0, pos)
+        task.wait(0.4)   -- รอ render
+
+        for _, child in ipairs(scroll:GetChildren()) do
+            if child:IsA("TextButton") then
+                local name = getButtonName(child)
+                if name then names[name] = true end
+            end
+        end
+
+        pos = pos + step
+    end
+
+    -- กลับไปบนสุด
+    scroll.CanvasPosition = Vector2.new(0, 0)
+    return names
+end
+
+-- ============================================================
+--  สุ่มตัวละคร
+-- ============================================================
+local function doSummonAndRejoin()
+    -- วาปไปจุดสุ่ม
+    local ok, warpBtn = pcall(function()
+        return player.PlayerGui.LeftHUD.Frame.Frame.Frame:GetChildren()[8]
+    end)
+    if ok and warpBtn then
+        fireAll(warpBtn)
+        task.wait(2)
+    end
+
+    -- เปิดเมนูสุ่ม
+    local ok2, promptBtn = pcall(function()
+        return player.PlayerGui.ProximityPrompt.Frame.Frame.Folder.Frame.TextButton
+    end)
+    if ok2 and promptBtn then
+        clickViaSelect(promptBtn)
+        task.wait(1.5)
+    end
+
+    -- เลือกประเภทการสุ่ม
+    local idx = SUMMON_INDEX[SUMMON_TYPE]
+    local ok3, typeBtn = pcall(function()
+        return player.PlayerGui.Summon.Frame.Folder.Frame:GetChildren()[2].Frame:GetChildren()[idx]
+    end)
+    if ok3 and typeBtn then
+        fireAll(typeBtn)
+        task.wait(1)
+    end
+
+    -- กดสุ่ม
+    local ok4, summonBtn = pcall(function()
+        return player.PlayerGui.Summon.Frame.Frame.Frame.Frame.Frame.Frame:GetChildren()[5]
+    end)
+    if ok4 and summonBtn then
+        fireAll(summonBtn)
+        task.wait(1.5)
+    end
+
+    -- รีจอยน์ (auto-exec จะรันสคริปต์นี้ใหม่ตอนเข้าเกม)
+    print("สุ่มเสร็จ รีจอยน์")
+    TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+    task.wait(10)
+end
+
+-- ============================================================
+--  MAIN
+-- ============================================================
+
+-- เปิดกระเป๋าเพื่ออ่านรายชื่อยูนิต
+openInventory()
+task.wait(3)
+
+-- สแกนยูนิตทั้งหมด แล้วเช็คตัวที่ต้องการก่อนเป็นอันดับแรก
+local names = scanAllUnits()
+
+local foundCount = 0
+for _, wanted in ipairs(WANTED_UNITS) do
+    if names[wanted] then
+        print("เจอ", wanted)
+        foundCount = foundCount + 1
+    else
+        print("ไม่เจอ", wanted)
+    end
+end
+
+local hasWanted
+if MATCH_MODE == "all" then
+    hasWanted = foundCount >= #WANTED_UNITS
+else
+    hasWanted = foundCount > 0
+end
+
+-- ได้ตัวที่ต้องการแล้ว หยุดทุกอย่าง ไม่ต้องเช็คกระเป๋าหรือทรัพยากร
+if hasWanted then
+    print("ได้ตัวที่ต้องการแล้ว หยุด")
+    closeInventory()
+    return
+end
+
+-- ยังไม่ได้ เช็คทรัพยากรว่าพอสุ่มต่อไหม
+local gems, coins = getCurrency()
+print("Gems:", gems, "| Coins:", coins)
+
+if type(gems) == "number" and gems < MIN_GEMS then
+    print("gems ไม่พอ หยุด")
+    closeInventory()
+    return
+end
+
+if type(coins) == "number" and coins < MIN_COINS then
+    print("coins ไม่พอ หยุด")
+    closeInventory()
+    return
+end
+
+-- เช็คช่องกระเป๋า ถ้าเหลือน้อยก็ซื้อเพิ่ม
+local used, total, free, bagText = getBagInfo()
+print("กระเป๋า:", bagText, "เหลือ", free)
+
+if free and free < MIN_FREE_SLOTS then
+    local totalBefore = total
+    upgradeBag()
+    task.wait(1)
+
+    local _, totalAfter, free2, bagText2 = getBagInfo()
+    print("หลังซื้อ:", bagText2, "เหลือ", free2)
+
+    -- ถ้าจำนวนช่องทั้งหมดไม่เพิ่ม แปลว่าซื้อไม่สำเร็จ
+    if totalAfter and totalBefore and totalAfter <= totalBefore then
+        print("เพิ่มกระเป๋าไม่ได้ coin ไม่พอ")
+        closeInventory()
+        return
+    end
+end
+
+closeInventory()
+task.wait(0.5)
+
+print("ยังไม่ได้ตัวที่ต้องการ ไปสุ่มต่อ")
+doSummonAndRejoin()
