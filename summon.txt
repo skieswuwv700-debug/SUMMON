@@ -1,25 +1,24 @@
-repeat task.wait() until game:IsLoaded()
-task.wait(15)
+
 
 -- ============================================================
---  CONFIG — แก้ตรงนี้
+--  CONFIG — อ่านจาก getgenv().SummonConfig ถ้ามี
+--  ไม่มีก็ใช้ค่า default ด้านล่าง
 -- ============================================================
-local SUMMON_TYPE = "Standard"   -- ประเภทการสุ่ม: "Standard" หรือ "Mini"
+local cfg = getgenv().SummonConfig or {}
 
-local WANTED_UNITS = {           -- ยูนิตที่ต้องการ (ชื่อต้องตรงกับในเกม)
+local SUMMON_TYPE  = cfg.SUMMON_TYPE  or "Standard"   -- "Standard" หรือ "Mini"
+local WANTED_UNITS = cfg.WANTED_UNITS or {            -- ยูนิตที่ต้องการ (ชื่อต้องตรงกับในเกม)
     "Shadow",
     "Puppet",
 }
+local MATCH_MODE   = cfg.MATCH_MODE   or "any"        -- "all" = ต้องได้ครบทุกตัวถึงหยุด
+                                                      -- "any" = ได้ตัวใดตัวหนึ่งก็หยุด
+local MIN_GEMS     = cfg.MIN_GEMS     or 500          -- เพชรเหลือน้อยกว่านี้ → หยุดสุ่ม
+local MIN_COINS    = cfg.MIN_COINS    or 1000         -- เงินเหลือน้อยกว่านี้ → หยุดสุ่ม
 
-local MATCH_MODE = "any"         -- "all" = ต้องได้ยูนิตครบทุกตัวในลิสต์ถึงหยุด
-                                 -- "any" = ได้ตัวใดตัวหนึ่งก็หยุด
-
-local MIN_GEMS  = 500           -- ถ้าเพชรเหลือน้อยกว่า→ หยุดสุ่ม
-local MIN_COINS = 1000         -- ถ้าเงินเหลือน้อยกว่า→ หยุดสุ่ม
+local MIN_FREE_SLOTS     = cfg.MIN_FREE_SLOTS     or 10   -- ช่องกระเป๋าเหลือน้อยกว่านี้ → ซื้อเพิ่ม
+local BAG_UPGRADE_AMOUNT = cfg.BAG_UPGRADE_AMOUNT or 10   -- ซื้อเพิ่มครั้งละกี่ช่อง
 -- ============================================================
-
-local MIN_FREE_SLOTS = 10     
-local BAG_UPGRADE_AMOUNT = 10     -- เพิ่มพื้นที่กระเป๋า
 
 local player = game:GetService("Players").LocalPlayer
 local GuiService = game:GetService("GuiService")
